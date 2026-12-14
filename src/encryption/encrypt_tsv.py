@@ -19,38 +19,33 @@ def encrypt_value(plaintext:str, aesgcm:AESGCM) -> str:
     ciphertext = aesgcm.encrypt(nonce, plaintext.encode("utf-8"), None)
     return base64.b64encode(nonce + ciphertext).decode("ascii")
 
-def encrypt_tsv(tsv_file:Path, output_file:Path, passphrase:str):
-    with tsv_file.open("r", encoding= "utf-8",newline="") as in_file:
+def encrypt_tsv(tsv_file: Path, output_file: Path, passphrase: str):
+    with tsv_file.open("r", encoding="utf-8", newline="") as in_file:
         reader = csv.reader(in_file, delimiter="\t", quoting=csv.QUOTE_NONE)
         rows = list(reader)
-        headerless_rows = rows[1:] #ignore header row
-    values_to_encrypt = []
-    for row in headerless_rows:
-        values_to_encrypt.append(row[2:])
-    values_to_encrypt = [item for sublist in values_to_encrypt for item in sublist if item] 
-    values_to_encrypt = list(set(values_to_encrypt))
+        headerless_rows = rows[1:]
+
+    values_to_encrypt = list({
+        item for row in headerless_rows for item in row[2:] if item
+    })
+
     salt = os.urandom(SALT_LEN)
-    key = derive_key(passphrase,salt)
+    key = derive_key(passphrase, salt)
     aesgcm = AESGCM(key)
-    encrypted_values = []
-    for value in values_to_encrypt:
-        encrypted_values.append(encrypt_value(value,aesgcm))
+
+    # Map plaintext -> encrypted string directly for O(1) lookup
+    encrypted_map = {val: encrypt_value(val, aesgcm) for val in values_to_encrypt}
+
     new_rows = [rows[0]]
     for row in rows[1:]:
-        id = row[0]
-        quote = row[1]
-        values = row[2:]
-        new_values = []
-        for value in values:
-            if value in values_to_encrypt: 
-                new_values.append(encrypted_values[values_to_encrypt.index(value)])
-            else:
-                new_values.append(value)
-        new_rows.append([id,quote,*new_values])
-    with output_file.open("w", encoding="utf-8",newline="")as out_file:
-        writer = csv.writer(out_file, delimiter="\t",quoting=csv.QUOTE_NONE, lineterminator="\n")
-        for row in new_rows:
-            writer.writerow(row)
+        new_values = [encrypted_map.get(val, val) for val in row[2:]]
+        new_rows.append([row[0], row[1], *new_values])
+
+    with output_file.open("w", encoding="utf-8", newline="") as out_file:
+        # Write the salt on line 1 so the frontend can extract it
+        out_file.write(f"#salt:{base64.b64encode(salt).decode('ascii')}\n")
+        writer = csv.writer(out_file, delimiter="\t", quoting=csv.QUOTE_NONE, lineterminator="\n")
+        writer.writerows(new_rows)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser("Encrypt the names the quotes tsv for privacy and removing spoilers")
@@ -62,7 +57,7 @@ if __name__ == "__main__":
     if not tsv_file.exists():
         print("You didnt link a file dingus")
     if not args.output_dir.exists():
-        args.output_dir.mkdir(parents=True , exists_ok=True)
+        args.output_dir.mkdir(parents=True , exist_ok=True)
     if args.passphrase == "":
         print("you forgot a passphrase dumbass")
     out_file = args.output_dir/tsv_file.name
